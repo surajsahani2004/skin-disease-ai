@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+
+# Virtual env
+.venv/
+venv/
+
+# Environment secrets
+.env
+
+# Large datasets and generated assets
+dataset/
+dataset_raw/
+dataset_prepared/
+model/skin_disease_model.h5
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/

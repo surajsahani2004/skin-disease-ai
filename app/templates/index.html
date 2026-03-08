@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Skin Disease Identification System</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <main class="container">
+    <section class="card">
+      <header class="hero">
+        <h1>AI Skin Disease Identification System</h1>
+        <p class="subtitle">Role-based platform for diagnosis support, root-cause insights, treatment guidance, and optional doctor consultation.</p>
+      </header>
+
+      <div id="errorBox" class="error hidden"></div>
+      <div id="infoBox" class="info hidden"></div>
+
+      <section class="flow-strip">
+        <div class="flow-step">1. Register/Login</div>
+        <div class="flow-step">2. Upload Skin Image</div>
+        <div class="flow-step">3. Get AI Analysis</div>
+        <div class="flow-step">4. Request Consultation</div>
+      </section>
+
+      <div id="authSection" class="grid two-col">
+        <div class="panel auth-panel">
+          <h2>Register</h2>
+          <form id="registerForm">
+            <input id="regName" type="text" placeholder="Full name" required />
+            <input id="regEmail" type="email" placeholder="Email" required />
+            <input id="regPassword" type="password" placeholder="Password (min 6 chars)" required />
+            <select id="regRole" required>
+              <option value="patient">Patient</option>
+              <option value="doctor">Doctor</option>
+              <option value="admin">Admin</option>
+            </select>
+            <button type="submit">Register</button>
+          </form>
+        </div>
+
+        <div class="panel auth-panel">
+          <h2>Login</h2>
+          <form id="loginForm">
+            <input id="loginEmail" type="email" placeholder="Email" required />
+            <input id="loginPassword" type="password" placeholder="Password" required />
+            <button type="submit">Login</button>
+          </form>
+        </div>
+      </div>
+
+      <div id="sessionBar" class="session-bar hidden">
+        <div>
+          Signed in as <strong id="sessionName"></strong>
+          <span id="sessionRole" class="badge"></span>
+        </div>
+        <button id="logoutBtn" class="secondary-btn">Logout</button>
+      </div>
+
+      <div id="appSection" class="hidden">
+        <div class="panel">
+          <h2>Disease Analysis & Results</h2>
+          <input id="imageInput" type="file" accept="image/*" />
+          <button id="predictBtn">Upload & Predict</button>
+
+          <div id="previewWrap" class="preview-wrap hidden">
+            <img id="preview" alt="Uploaded skin image preview" />
+          </div>
+
+          <div id="result" class="result hidden">
+            <h3>Prediction Result</h3>
+            <p><strong>Disease:</strong> <span id="diseaseName"></span></p>
+            <p><strong>Confidence:</strong> <span id="confidence"></span>%</p>
+            <p><strong>Description:</strong> <span id="description"></span></p>
+            <p><strong>Doctor Recommendation:</strong> <span id="recommendation"></span></p>
+            <p><strong>Top Analysis:</strong></p>
+            <ul id="analysisList"></ul>
+            <p><strong>Root Causes:</strong></p>
+            <ul id="rootCauseList"></ul>
+            <p><strong>Suggested Treatment:</strong></p>
+            <ul id="treatmentList"></ul>
+          </div>
+
+          <div class="history-section">
+            <button id="historyBtn" class="secondary-btn">Load My Last 10 Predictions</button>
+            <ul id="historyList"></ul>
+          </div>
+        </div>
+
+        <div id="patientPanel" class="panel hidden">
+          <h2>Doctor Consultation (Optional)</h2>
+          <textarea id="consultMessage" rows="3" placeholder="Write symptoms/questions for doctor..."></textarea>
+          <button id="requestConsultBtn">Request Consultation</button>
+          <button id="myConsultBtn" class="secondary-btn">Load My Consultation Requests</button>
+          <ul id="myConsultList"></ul>
+        </div>
+
+        <div id="doctorPanel" class="panel hidden">
+          <h2>Doctor Queue</h2>
+          <button id="loadQueueBtn" class="secondary-btn">Load Pending Requests</button>
+          <div id="queueList"></div>
+        </div>
+
+        <div id="adminPanel" class="panel hidden">
+          <h2>Admin - Users</h2>
+          <button id="loadUsersBtn" class="secondary-btn">Load Users</button>
+          <ul id="usersList"></ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const authSection = document.getElementById("authSection");
+    const appSection = document.getElementById("appSection");
+    const sessionBar = document.getElementById("sessionBar");
+    const sessionName = document.getElementById("sessionName");
+    const sessionRole = document.getElementById("sessionRole");
+
+    const errorBox = document.getElementById("errorBox");
+    const infoBox = document.getElementById("infoBox");
+
+    const registerForm = document.getElementById("registerForm");
+    const loginForm = document.getElementById("loginForm");
+    const logoutBtn = document.getElementById("logoutBtn");
+
+    const imageInput = document.getElementById("imageInput");
+    const predictBtn = document.getElementById("predictBtn");
+    const previewWrap = document.getElementById("previewWrap");
+    const preview = document.getElementById("preview");
+    const resultBox = document.getElementById("result");
+    const historyBtn = document.getElementById("historyBtn");
+    const historyList = document.getElementById("historyList");
+
+    const patientPanel = document.getElementById("patientPanel");
+    const doctorPanel = document.getElementById("doctorPanel");
+    const adminPanel = document.getElementById("adminPanel");
+
+    const requestConsultBtn = document.getElementById("requestConsultBtn");
+    const myConsultBtn = document.getElementById("myConsultBtn");
+    const consultMessage = document.getElementById("consultMessage");
+    const myConsultList = document.getElementById("myConsultList");
+
+    const loadQueueBtn = document.getElementById("loadQueueBtn");
+    const queueList = document.getElementById("queueList");
+    const loadUsersBtn = document.getElementById("loadUsersBtn");
+    const usersList = document.getElementById("usersList");
+
+    let currentUser = null;
+    let latestPredictionId = null;
+
+    async function apiFetch(url, options = {}) {
+      const response = await fetch(url, {
+        credentials: "include",
+        headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+        ...options
+      });
+      const contentType = response.headers.get("content-type") || "";
+      const data = contentType.includes("application/json") ? await response.json() : {};
+      if (!response.ok) {
+        throw new Error(data.error || "Request failed.");
+      }
+      return data;
+    }
+
+    function showError(message) {
+      errorBox.textContent = message;
+      errorBox.classList.remove("hidden");
+    }
+
+    function clearError() {
+      errorBox.classList.add("hidden");
+      errorBox.textContent = "";
+    }
+
+    function showInfo(message) {
+      infoBox.textContent = message;
+      infoBox.classList.remove("hidden");
+    }
+
+    function clearInfo() {
+      infoBox.classList.add("hidden");
+      infoBox.textContent = "";
+    }
+
+    function setSessionUI(user) {
+      currentUser = user;
+      if (!user) {
+        authSection.classList.remove("hidden");
+        appSection.classList.add("hidden");
+        sessionBar.classList.add("hidden");
+        patientPanel.classList.add("hidden");
+        doctorPanel.classList.add("hidden");
+        adminPanel.classList.add("hidden");
+        return;
+      }
+
+      sessionName.textContent = `${user.name} (${user.email})`;
+      sessionRole.textContent = user.role;
+      sessionRole.dataset.role = user.role;
+      authSection.classList.add("hidden");
+      appSection.classList.remove("hidden");
+      sessionBar.classList.remove("hidden");
+
+      patientPanel.classList.toggle("hidden", user.role !== "patient");
+      doctorPanel.classList.toggle("hidden", !["doctor", "admin"].includes(user.role));
+      adminPanel.classList.toggle("hidden", user.role !== "admin");
+    }
+
+    async function loadCurrentUser() {
+      clearError();
+      try {
+        const data = await apiFetch("/api/me", { method: "GET" });
+        setSessionUI(data.logged_in ? data.user : null);
+      } catch (error) {
+        setSessionUI(null);
+      }
+    }
+
+    registerForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      clearError();
+      clearInfo();
+      try {
+        const payload = {
+          name: document.getElementById("regName").value.trim(),
+          email: document.getElementById("regEmail").value.trim(),
+          password: document.getElementById("regPassword").value,
+          role: document.getElementById("regRole").value
+        };
+        const data = await apiFetch("/api/register", {
+          method: "POST",
+          body: JSON.stringify(payload)
+        });
+        showInfo(data.message);
+        setSessionUI(data.user);
+        registerForm.reset();
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+
+    loginForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      clearError();
+      clearInfo();
+      try {
+        const payload = {
+          email: document.getElementById("loginEmail").value.trim(),
+          password: document.getElementById("loginPassword").value
+        };
+        const data = await apiFetch("/api/login", {
+          method: "POST",
+          body: JSON.stringify(payload)
+        });
+        showInfo(data.message);
+        setSessionUI(data.user);
+        loginForm.reset();
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+
+    logoutBtn.addEventListener("click", async () => {
+      clearError();
+      clearInfo();
+      try {
+        await apiFetch("/api/logout", { method: "POST", body: "{}" });
+      } catch (_err) {}
+      setSessionUI(null);
+      showInfo("Logged out.");
+    });
+
+    imageInput.addEventListener("change", () => {
+      clearError();
+      const file = imageInput.files[0];
+      if (!file) {
+        previewWrap.classList.add("hidden");
+        return;
+      }
+      preview.src = URL.createObjectURL(file);
+      previewWrap.classList.remove("hidden");
+    });
+
+    predictBtn.addEventListener("click", async () => {
+      clearError();
+      clearInfo();
+      resultBox.classList.add("hidden");
+      const file = imageInput.files[0];
+      if (!file) {
+        showError("Please select an image first.");
+        return;
+      }
+
+      const formData = new FormData();
+      formData.append("image", file);
+
+      try {
+        const response = await fetch("/predict", {
+          method: "POST",
+          credentials: "include",
+          body: formData
+        });
+
+        const data = await response.json();
+        if (!response.ok) {
+          showError(data.error || "Prediction failed.");
+          return;
+        }
+
+        document.getElementById("diseaseName").textContent = data.disease;
+        document.getElementById("confidence").textContent = data.confidence.toFixed(2);
+        document.getElementById("description").textContent = data.description;
+        document.getElementById("recommendation").textContent = data.doctor_recommendation;
+        latestPredictionId = data.prediction_id;
+
+        const analysisList = document.getElementById("analysisList");
+        analysisList.innerHTML = "";
+        (data.analysis || []).forEach((item) => {
+          const li = document.createElement("li");
+          li.textContent = `${item.disease}: ${item.confidence}%`;
+          analysisList.appendChild(li);
+        });
+
+        const rootCauseList = document.getElementById("rootCauseList");
+        rootCauseList.innerHTML = "";
+        (data.root_causes || []).forEach((cause) => {
+          const li = document.createElement("li");
+          li.textContent = cause;
+          rootCauseList.appendChild(li);
+        });
+
+        const treatmentList = document.getElementById("treatmentList");
+        treatmentList.innerHTML = "";
+        (data.suggested_treatment || []).forEach((item) => {
+          const li = document.createElement("li");
+          li.textContent = item;
+          treatmentList.appendChild(li);
+        });
+
+        resultBox.classList.remove("hidden");
+      } catch (error) {
+        showError("Server error. Please ensure Flask app is running.");
+      }
+    });
+
+    historyBtn.addEventListener("click", async () => {
+      clearError();
+      clearInfo();
+      historyList.innerHTML = "";
+      try {
+        const data = await apiFetch("/history", { method: "GET" });
+        if (!data.enabled) {
+          const li = document.createElement("li");
+          li.textContent = data.message;
+          historyList.appendChild(li);
+          return;
+        }
+
+        if (!data.history.length) {
+          const li = document.createElement("li");
+          li.textContent = "No prediction history found.";
+          historyList.appendChild(li);
+          return;
+        }
+
+        data.history.forEach((item) => {
+          const li = document.createElement("li");
+          li.textContent = `${item.timestamp} | ${item.disease} (${item.confidence}%)`;
+          historyList.appendChild(li);
+        });
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+
+    requestConsultBtn.addEventListener("click", async () => {
+      clearError();
+      clearInfo();
+      try {
+        const payload = {
+          message: consultMessage.value.trim(),
+          prediction_id: latestPredictionId
+        };
+        const data = await apiFetch("/api/consultation/request", {
+          method: "POST",
+          body: JSON.stringify(payload)
+        });
+        showInfo(data.message);
+        consultMessage.value = "";
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+
+    myConsultBtn.addEventListener("click", async () => {
+      clearError();
+      myConsultList.innerHTML = "";
+      try {
+        const data = await apiFetch("/api/consultation/my", { method: "GET" });
+        if (!data.requests.length) {
+          const li = document.createElement("li");
+          li.textContent = "No consultation request found.";
+          myConsultList.appendChild(li);
+          return;
+        }
+        data.requests.forEach((item) => {
+          const li = document.createElement("li");
+          const doctorPart = item.doctor_response
+            ? ` | Doctor: ${item.doctor_name || "N/A"} | Response: ${item.doctor_response}`
+            : "";
+          li.textContent = `${item.timestamp} | ${item.status.toUpperCase()} | ${item.message}${doctorPart}`;
+          myConsultList.appendChild(li);
+        });
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+
+    loadQueueBtn.addEventListener("click", async () => {
+      clearError();
+      queueList.innerHTML = "";
+      try {
+        const data = await apiFetch("/api/consultation/queue?status=pending", { method: "GET" });
+        if (!data.requests.length) {
+          queueList.textContent = "No pending consultations.";
+          return;
+        }
+
+        data.requests.forEach((item) => {
+          const wrap = document.createElement("div");
+          wrap.className = "queue-item";
+
+          const info = document.createElement("p");
+          info.textContent = `${item.patient_name} (${item.patient_email}) | ${item.timestamp}`;
+          wrap.appendChild(info);
+
+          const question = document.createElement("p");
+          question.textContent = `Question: ${item.message}`;
+          wrap.appendChild(question);
+
+          const textarea = document.createElement("textarea");
+          textarea.rows = 2;
+          textarea.placeholder = "Write doctor response...";
+          wrap.appendChild(textarea);
+
+          const btn = document.createElement("button");
+          btn.textContent = "Submit Response";
+          btn.addEventListener("click", async () => {
+            try {
+              await apiFetch(`/api/consultation/respond/${item.id}`, {
+                method: "POST",
+                body: JSON.stringify({ response: textarea.value.trim() })
+              });
+              showInfo("Consultation response submitted.");
+              wrap.remove();
+            } catch (error) {
+              showError(error.message);
+            }
+          });
+          wrap.appendChild(btn);
+          queueList.appendChild(wrap);
+        });
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+
+    loadUsersBtn.addEventListener("click", async () => {
+      clearError();
+      usersList.innerHTML = "";
+      try {
+        const data = await apiFetch("/api/admin/users", { method: "GET" });
+        if (!data.users.length) {
+          const li = document.createElement("li");
+          li.textContent = "No users found.";
+          usersList.appendChild(li);
+          return;
+        }
+        data.users.forEach((user) => {
+          const li = document.createElement("li");
+          li.textContent = `${user.name} | ${user.email} | ${user.role} | ${user.created_at}`;
+          usersList.appendChild(li);
+        });
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+
+    loadCurrentUser();
+  </script>
+</body>
+</html>
