@@ -27,13 +27,15 @@
         <div class="flow-step">4. Request Consultation</div>
       </section>
 
-      <div id="authSection" class="grid two-col">
-        <div class="panel auth-panel">
-          <h2>Register</h2>
-          <form id="registerForm">
-            <input id="regName" type="text" placeholder="Full name" required />
+      <div id="authSection" class="auth-shell">
+        <div class="panel auth-panel auth-card">
+          <h2 id="authTitle">Create Account</h2>
+
+          <form id="registerForm" class="auth-form">
+            <input id="regName" type="text" placeholder="Full Name" required />
             <input id="regEmail" type="email" placeholder="Email" required />
             <input id="regPassword" type="password" placeholder="Password (min 6 chars)" required />
+            <input id="regConfirmPassword" type="password" placeholder="Confirm Password" required />
             <select id="regRole" required>
               <option value="patient">Patient</option>
               <option value="doctor">Doctor</option>
@@ -41,15 +43,17 @@
             </select>
             <button type="submit">Register</button>
           </form>
-        </div>
 
-        <div class="panel auth-panel">
-          <h2>Login</h2>
-          <form id="loginForm">
+          <form id="loginForm" class="auth-form hidden">
             <input id="loginEmail" type="email" placeholder="Email" required />
             <input id="loginPassword" type="password" placeholder="Password" required />
             <button type="submit">Login</button>
           </form>
+
+          <p class="auth-switch">
+            <span id="authSwitchPrefix">Already registered?</span>
+            <button id="toggleAuthLink" type="button" class="link-btn">Click here to Login</button>
+          </p>
         </div>
       </div>
 
@@ -62,7 +66,7 @@
       </div>
 
       <div id="appSection" class="hidden">
-        <div class="panel">
+        <div id="analysisPanel" class="panel">
           <h2>Disease Analysis & Results</h2>
           <input id="imageInput" type="file" accept="image/*" />
           <button id="predictBtn">Upload & Predict</button>
@@ -106,9 +110,13 @@
         </div>
 
         <div id="adminPanel" class="panel hidden">
-          <h2>Admin - Users</h2>
-          <button id="loadUsersBtn" class="secondary-btn">Load Users</button>
+          <h2>Admin - User & Doctor Management</h2>
+          <div class="admin-actions">
+            <button id="loadUsersBtn" class="secondary-btn">Load Users</button>
+            <button id="loadStatsBtn" class="secondary-btn">Load System Stats</button>
+          </div>
           <ul id="usersList"></ul>
+          <div id="statsBox" class="stats-box hidden"></div>
         </div>
       </div>
     </section>
@@ -139,6 +147,7 @@
     const patientPanel = document.getElementById("patientPanel");
     const doctorPanel = document.getElementById("doctorPanel");
     const adminPanel = document.getElementById("adminPanel");
+    const analysisPanel = document.getElementById("analysisPanel");
 
     const requestConsultBtn = document.getElementById("requestConsultBtn");
     const myConsultBtn = document.getElementById("myConsultBtn");
@@ -148,10 +157,27 @@
     const loadQueueBtn = document.getElementById("loadQueueBtn");
     const queueList = document.getElementById("queueList");
     const loadUsersBtn = document.getElementById("loadUsersBtn");
+    const loadStatsBtn = document.getElementById("loadStatsBtn");
     const usersList = document.getElementById("usersList");
+    const statsBox = document.getElementById("statsBox");
 
     let currentUser = null;
     let latestPredictionId = null;
+    let authMode = "register";
+
+    const authTitle = document.getElementById("authTitle");
+    const authSwitchPrefix = document.getElementById("authSwitchPrefix");
+    const toggleAuthLink = document.getElementById("toggleAuthLink");
+
+    function setAuthMode(mode) {
+      authMode = mode;
+      const registerMode = mode === "register";
+      registerForm.classList.toggle("hidden", !registerMode);
+      loginForm.classList.toggle("hidden", registerMode);
+      authTitle.textContent = registerMode ? "Create Account" : "Login";
+      authSwitchPrefix.textContent = registerMode ? "Already registered?" : "Don't have an account?";
+      toggleAuthLink.textContent = registerMode ? "Click here to Login" : "Create new account";
+    }
 
     async function apiFetch(url, options = {}) {
       const response = await fetch(url, {
@@ -190,12 +216,14 @@
     function setSessionUI(user) {
       currentUser = user;
       if (!user) {
+        setAuthMode("register");
         authSection.classList.remove("hidden");
         appSection.classList.add("hidden");
         sessionBar.classList.add("hidden");
         patientPanel.classList.add("hidden");
         doctorPanel.classList.add("hidden");
         adminPanel.classList.add("hidden");
+        analysisPanel.classList.remove("hidden");
         return;
       }
 
@@ -207,8 +235,13 @@
       sessionBar.classList.remove("hidden");
 
       patientPanel.classList.toggle("hidden", user.role !== "patient");
-      doctorPanel.classList.toggle("hidden", !["doctor", "admin"].includes(user.role));
+      doctorPanel.classList.toggle("hidden", user.role !== "doctor");
       adminPanel.classList.toggle("hidden", user.role !== "admin");
+      analysisPanel.classList.toggle("hidden", user.role === "admin");
+
+      if (user.role === "doctor" && !user.is_verified) {
+        showError("Doctor account pending admin verification. Consultation queue access is blocked.");
+      }
     }
 
     async function loadCurrentUser() {
@@ -225,11 +258,17 @@
       event.preventDefault();
       clearError();
       clearInfo();
+      const password = document.getElementById("regPassword").value;
+      const confirmPassword = document.getElementById("regConfirmPassword").value;
+      if (password !== confirmPassword) {
+        showError("Password and confirm password do not match.");
+        return;
+      }
       try {
         const payload = {
           name: document.getElementById("regName").value.trim(),
           email: document.getElementById("regEmail").value.trim(),
-          password: document.getElementById("regPassword").value,
+          password,
           role: document.getElementById("regRole").value
         };
         const data = await apiFetch("/api/register", {
@@ -242,6 +281,12 @@
       } catch (error) {
         showError(error.message);
       }
+    });
+
+    toggleAuthLink.addEventListener("click", () => {
+      clearError();
+      clearInfo();
+      setAuthMode(authMode === "register" ? "login" : "register");
     });
 
     loginForm.addEventListener("submit", async (event) => {
@@ -381,6 +426,10 @@
     requestConsultBtn.addEventListener("click", async () => {
       clearError();
       clearInfo();
+      if (!latestPredictionId) {
+        showError("Please run AI prediction first, then send consultation request.");
+        return;
+      }
       try {
         const payload = {
           message: consultMessage.value.trim(),
@@ -439,6 +488,22 @@
           info.textContent = `${item.patient_name} (${item.patient_email}) | ${item.timestamp}`;
           wrap.appendChild(info);
 
+          const snapshot = item.prediction_snapshot || {};
+          const predictedLabel = snapshot.disease
+            ? `${snapshot.disease} (${Number(snapshot.confidence || 0).toFixed(2)}%)`
+            : "N/A";
+          const aiPred = document.createElement("p");
+          aiPred.textContent = `AI Prediction: ${predictedLabel}`;
+          wrap.appendChild(aiPred);
+
+          if (snapshot.image_url) {
+            const image = document.createElement("img");
+            image.src = snapshot.image_url;
+            image.alt = "Patient uploaded image";
+            image.className = "queue-image";
+            wrap.appendChild(image);
+          }
+
           const question = document.createElement("p");
           question.textContent = `Question: ${item.message}`;
           wrap.appendChild(question);
@@ -472,6 +537,9 @@
 
     loadUsersBtn.addEventListener("click", async () => {
       clearError();
+      clearInfo();
+      statsBox.classList.add("hidden");
+      statsBox.innerHTML = "";
       usersList.innerHTML = "";
       try {
         const data = await apiFetch("/api/admin/users", { method: "GET" });
@@ -483,7 +551,65 @@
         }
         data.users.forEach((user) => {
           const li = document.createElement("li");
-          li.textContent = `${user.name} | ${user.email} | ${user.role} | ${user.created_at}`;
+          const isDoctor = user.role === "doctor";
+          const isVerifiedDoctor = isDoctor ? Boolean(user.is_verified) : true;
+          const verifiedText = isDoctor ? (isVerifiedDoctor ? "Verified" : "Pending Verification") : "N/A";
+          li.className = "admin-user-item";
+          li.innerHTML = `<strong>${user.name}</strong> | ${user.email} | ${user.role} | Verified: ${verifiedText} | Created: ${user.created_at}`;
+
+          const actions = document.createElement("div");
+          actions.className = "admin-user-actions";
+
+          if (isDoctor) {
+            const verifyBtn = document.createElement("button");
+            verifyBtn.className = "mini-btn";
+            verifyBtn.textContent = isVerifiedDoctor ? "Mark Unverified" : "Verify Doctor";
+            verifyBtn.addEventListener("click", async () => {
+              clearError();
+              clearInfo();
+              try {
+                const payload = { verified: !isVerifiedDoctor };
+                const response = await apiFetch(`/api/admin/verify-doctor/${user.id}`, {
+                  method: "POST",
+                  body: JSON.stringify(payload)
+                });
+                showInfo(response.message);
+                loadUsersBtn.click();
+              } catch (error) {
+                showError(error.message);
+              }
+            });
+            actions.appendChild(verifyBtn);
+          }
+
+          const removeBtn = document.createElement("button");
+          removeBtn.className = "mini-btn danger-btn";
+          removeBtn.textContent = "Remove User";
+          const selfUser = currentUser && currentUser.id === user.id;
+          removeBtn.disabled = selfUser;
+          if (selfUser) {
+            removeBtn.title = "You cannot remove your own admin account.";
+          }
+          removeBtn.addEventListener("click", async () => {
+            if (!confirm(`Remove user ${user.name} (${user.role})?`)) {
+              return;
+            }
+            clearError();
+            clearInfo();
+            try {
+              const response = await apiFetch(`/api/admin/remove-user/${user.id}`, {
+                method: "POST",
+                body: "{}"
+              });
+              showInfo(response.message);
+              loadUsersBtn.click();
+            } catch (error) {
+              showError(error.message);
+            }
+          });
+          actions.appendChild(removeBtn);
+
+          li.appendChild(actions);
           usersList.appendChild(li);
         });
       } catch (error) {
@@ -491,6 +617,38 @@
       }
     });
 
+    loadStatsBtn.addEventListener("click", async () => {
+      clearError();
+      clearInfo();
+      try {
+        const stats = await apiFetch("/api/admin/system-stats", { method: "GET" });
+        statsBox.classList.remove("hidden");
+
+        const predictionLines = (stats.recent_predictions || [])
+          .map((item) => `<li>${item.timestamp} | ${item.user_name} | ${item.disease} (${item.confidence}%)</li>`)
+          .join("");
+        const consultLines = (stats.recent_consultations || [])
+          .map(
+            (item) =>
+              `<li>${item.timestamp} | ${item.patient_name} | ${item.status} | Doctor: ${item.doctor_name || "N/A"}</li>`
+          )
+          .join("");
+
+        statsBox.innerHTML = `
+          <h3>System Monitoring</h3>
+          <p><strong>Users:</strong> Total ${stats.users.total}, Patients ${stats.users.patients}, Doctors ${stats.users.doctors}, Verified Doctors ${stats.users.verified_doctors}, Admins ${stats.users.admins}</p>
+          <p><strong>Activity:</strong> Predictions ${stats.activity.predictions_total}, Consultations ${stats.activity.consultations_total}, Pending ${stats.activity.consultations_pending}, Responded ${stats.activity.consultations_responded}</p>
+          <p><strong>Recent Predictions:</strong></p>
+          <ul>${predictionLines || "<li>No recent prediction activity.</li>"}</ul>
+          <p><strong>Recent Consultations:</strong></p>
+          <ul>${consultLines || "<li>No recent consultation activity.</li>"}</ul>
+        `;
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+
+    setAuthMode("register");
     loadCurrentUser();
   </script>
 </body>

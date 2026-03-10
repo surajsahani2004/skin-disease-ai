@@ -3,6 +3,7 @@ tensorflow>=2.16,<2.20
 numpy>=1.26,<2.2
 Pillow>=10.4,<12.0
 pymongo>=4.6,<5.0
+certifi>=2024.8.30,<2027.0
 python-dotenv>=1.0,<2.0
 scikit-learn>=1.4,<2.0
 matplotlib>=3.8,<4.0

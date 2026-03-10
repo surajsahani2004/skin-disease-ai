@@ -3,6 +3,7 @@ import os
 from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
+from uuid import uuid4
 
 import numpy as np
 from bson import ObjectId
@@ -11,6 +12,7 @@ from flask import Flask, jsonify, render_template, request, session
 from PIL import Image
 from tensorflow.keras.models import load_model
 from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.utils import secure_filename
 
 try:
     from pymongo import ASCENDING, DESCENDING, MongoClient
@@ -19,12 +21,19 @@ except ImportError:
     ASCENDING = 1
     DESCENDING = -1
 
+try:
+    import certifi
+except ImportError:
+    certifi = None
+
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_DIR = BASE_DIR.parent / "model"
 MODEL_PATH = MODEL_DIR / "skin_disease_model.h5"
 CLASS_NAMES_PATH = MODEL_DIR / "class_names.json"
 IMG_SIZE = (224, 224)
 ENV_PATH = BASE_DIR.parent / ".env"
+UPLOAD_DIR = BASE_DIR / "static" / "uploads"
+ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 
 DEFAULT_CLASS_NAMES = ["Acne", "Eczema", "Psoriasis", "Melanoma", "Normal"]
 VALID_ROLES = {"patient", "doctor", "admin"}
@@ -117,6 +126,59 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def env_flag(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def build_mongo_client_options(mongo_uri: str) -> dict:
+    options = {
+        "serverSelectionTimeoutMS": env_int("MONGO_SERVER_SELECTION_TIMEOUT_MS", 10000),
+        "connectTimeoutMS": env_int("MONGO_CONNECT_TIMEOUT_MS", 20000),
+        "socketTimeoutMS": env_int("MONGO_SOCKET_TIMEOUT_MS", 20000),
+    }
+
+    tls_enabled = mongo_uri.startswith("mongodb+srv://") or env_flag("MONGO_TLS", False)
+    if tls_enabled:
+        options["tls"] = True
+        ca_file = (os.getenv("MONGO_TLS_CA_FILE") or "").strip()
+        if ca_file:
+            options["tlsCAFile"] = ca_file
+        elif certifi is not None:
+            options["tlsCAFile"] = certifi.where()
+
+    if env_flag("MONGO_TLS_ALLOW_INVALID_CERTS", False):
+        options["tlsAllowInvalidCertificates"] = True
+
+    return options
+
+
+def simplify_mongo_error(error: Exception) -> str:
+    message = str(error).lower()
+    if "ssl handshake failed" in message or "tlsv1_alert_internal_error" in message:
+        return (
+            "MongoDB TLS handshake failed. Check Atlas IP allow list and TLS cert chain "
+            "(set MONGO_TLS_CA_FILE or install certifi)."
+        )
+    if "authentication failed" in message:
+        return "MongoDB authentication failed. Verify username/password in MONGO_URI."
+    if "replicasetnoprimary" in message or "server selection timeout" in message:
+        return "MongoDB primary not reachable. Check Atlas cluster status, URI, and network."
+    return "MongoDB connection failed. Verify MONGO_URI and network access."
+
+
 def load_class_names() -> list[str]:
     if CLASS_NAMES_PATH.exists():
         with open(CLASS_NAMES_PATH, "r", encoding="utf-8") as file:
@@ -147,7 +209,7 @@ def init_mongodb() -> None:
         return
 
     try:
-        client = MongoClient(mongo_uri, serverSelectionTimeoutMS=3000)
+        client = MongoClient(mongo_uri, **build_mongo_client_options(mongo_uri))
         client.admin.command("ping")
         mongo_db = client[os.getenv("MONGO_DB_NAME", "skin_disease_ai")]
         pred_collection = os.getenv("MONGO_PRED_COLLECTION") or os.getenv(
@@ -158,6 +220,7 @@ def init_mongodb() -> None:
         mongo_consultations = mongo_db[os.getenv("MONGO_CONSULT_COLLECTION", "consultations")]
 
         mongo_users.create_index([("email", ASCENDING)], unique=True)
+        mongo_users.create_index([("role", ASCENDING), ("is_verified", ASCENDING)])
         mongo_predictions.create_index([("user_id", ASCENDING), ("timestamp", DESCENDING)])
         mongo_consultations.create_index([("patient_user_id", ASCENDING), ("timestamp", DESCENDING)])
         mongo_consultations.create_index([("status", ASCENDING), ("timestamp", DESCENDING)])
@@ -167,7 +230,10 @@ def init_mongodb() -> None:
         mongo_predictions = None
         mongo_users = None
         mongo_consultations = None
-        mongo_status_message = f"MongoDB connection failed: {exc}"
+        app.logger.exception("MongoDB connection failed")
+        mongo_status_message = (
+            f"{simplify_mongo_error(exc)} (Error type: {exc.__class__.__name__})"
+        )
 
 
 def preprocess_image(image_file) -> np.ndarray:
@@ -175,6 +241,19 @@ def preprocess_image(image_file) -> np.ndarray:
     image = image.resize(IMG_SIZE)
     image_array = np.array(image, dtype=np.float32) / 255.0
     return np.expand_dims(image_array, axis=0)
+
+
+def save_uploaded_image(image_file) -> tuple[str, str]:
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    original_name = secure_filename(image_file.filename) or "uploaded-image.jpg"
+    extension = Path(original_name).suffix.lower()
+    if extension not in ALLOWED_IMAGE_EXTENSIONS:
+        extension = ".jpg"
+    stored_name = f"{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}_{uuid4().hex[:8]}{extension}"
+    target_path = UPLOAD_DIR / stored_name
+    image_file.save(target_path)
+    image_file.stream.seek(0)
+    return original_name, f"/static/uploads/{stored_name}"
 
 
 def serialize_document(document: dict | None) -> dict | None:
@@ -204,6 +283,10 @@ def get_current_user():
         return None
 
 
+def is_user_verified(user: dict) -> bool:
+    return bool(user.get("is_verified", user.get("role") != "doctor"))
+
+
 def login_required(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
@@ -228,6 +311,16 @@ def roles_required(*allowed_roles):
         return wrapper
 
     return decorator
+
+
+def verified_doctor_required(fn):
+    @wraps(fn)
+    def wrapper(user, *args, **kwargs):
+        if user.get("role") == "doctor" and not is_user_verified(user):
+            return jsonify({"error": "Doctor account is pending admin verification."}), 403
+        return fn(user, *args, **kwargs)
+
+    return wrapper
 
 
 def prediction_analysis(predictions: np.ndarray) -> list[dict]:
@@ -257,6 +350,7 @@ def me():
                 "name": user["name"],
                 "email": user["email"],
                 "role": user["role"],
+                "is_verified": is_user_verified(user),
             },
             "mongo_status": mongo_status_message,
         }
@@ -289,6 +383,8 @@ def register():
         "name": name,
         "email": email,
         "role": role,
+        "is_verified": role != "doctor",
+        "verified_at": now_iso() if role != "doctor" else None,
         "password_hash": generate_password_hash(password),
         "created_at": now_iso(),
     }
@@ -297,8 +393,18 @@ def register():
 
     return jsonify(
         {
-            "message": "Registration successful.",
-            "user": {"id": str(result.inserted_id), "name": name, "email": email, "role": role},
+            "message": (
+                "Registration successful. Doctor account requires admin verification."
+                if role == "doctor"
+                else "Registration successful."
+            ),
+            "user": {
+                "id": str(result.inserted_id),
+                "name": name,
+                "email": email,
+                "role": role,
+                "is_verified": role != "doctor",
+            },
         }
     )
 
@@ -329,6 +435,7 @@ def login():
                 "name": user["name"],
                 "email": user["email"],
                 "role": user["role"],
+                "is_verified": is_user_verified(user),
             },
         }
     )
@@ -353,6 +460,7 @@ def predict(user):
     if model is None:
         return jsonify({"error": "Model is not loaded."}), 500
 
+    original_filename, image_url = save_uploaded_image(image_file)
     image_batch = preprocess_image(image_file)
     probabilities = model.predict(image_batch, verbose=0)[0]
     best_index = int(np.argmax(probabilities))
@@ -371,6 +479,7 @@ def predict(user):
             disease, "Consult a dermatologist for a detailed diagnosis."
         ),
         "consultation_available": True,
+        "image_url": image_url,
         "timestamp": now_iso(),
     }
 
@@ -379,7 +488,8 @@ def predict(user):
         "user_name": user["name"],
         "user_email": user["email"],
         "user_role": user["role"],
-        "filename": image_file.filename,
+        "filename": original_filename,
+        "image_url": image_url,
         **result,
     }
     inserted_id = None
@@ -410,13 +520,29 @@ def history(user):
 def create_consultation_request(user):
     if mongo_consultations is None:
         return jsonify({"error": mongo_status_message}), 503
+    if mongo_predictions is None:
+        return jsonify({"error": "Prediction history is unavailable. Consultation needs a saved prediction."}), 503
 
     payload = request.get_json(silent=True) or {}
     message = (payload.get("message") or "").strip()
-    prediction_id = payload.get("prediction_id")
+    prediction_id = (payload.get("prediction_id") or "").strip()
 
     if not message:
         return jsonify({"error": "message is required."}), 400
+    if not prediction_id:
+        return jsonify({"error": "prediction_id is required."}), 400
+
+    try:
+        prediction_oid = ObjectId(prediction_id)
+    except Exception:
+        return jsonify({"error": "Invalid prediction_id."}), 400
+
+    prediction_doc = mongo_predictions.find_one(
+        {"_id": prediction_oid, "user_id": str(user["_id"])},
+        {"disease": 1, "confidence": 1, "analysis": 1, "filename": 1, "image_url": 1, "timestamp": 1},
+    )
+    if not prediction_doc:
+        return jsonify({"error": "Prediction not found for this patient."}), 404
 
     request_doc = {
         "patient_user_id": str(user["_id"]),
@@ -424,6 +550,14 @@ def create_consultation_request(user):
         "patient_email": user["email"],
         "message": message,
         "prediction_id": prediction_id,
+        "prediction_snapshot": {
+            "disease": prediction_doc.get("disease"),
+            "confidence": prediction_doc.get("confidence"),
+            "analysis": prediction_doc.get("analysis", []),
+            "filename": prediction_doc.get("filename"),
+            "image_url": prediction_doc.get("image_url"),
+            "predicted_at": prediction_doc.get("timestamp"),
+        },
         "status": "pending",
         "doctor_response": "",
         "doctor_id": None,
@@ -452,7 +586,8 @@ def my_consultations(user):
 
 @app.route("/api/consultation/queue", methods=["GET"])
 @login_required
-@roles_required("doctor", "admin")
+@roles_required("doctor")
+@verified_doctor_required
 def consultation_queue(_user):
     if mongo_consultations is None:
         return jsonify({"error": mongo_status_message}), 503
@@ -465,7 +600,8 @@ def consultation_queue(_user):
 
 @app.route("/api/consultation/respond/<request_id>", methods=["POST"])
 @login_required
-@roles_required("doctor", "admin")
+@roles_required("doctor")
+@verified_doctor_required
 def consultation_respond(user, request_id):
     if mongo_consultations is None:
         return jsonify({"error": mongo_status_message}), 503
@@ -504,6 +640,187 @@ def admin_users(_user):
 
     users = mongo_users.find({}, {"password_hash": 0}).sort("created_at", -1).limit(200)
     return jsonify({"users": [serialize_document(item) for item in users]})
+
+
+@app.route("/api/admin/verify-doctor/<user_id>", methods=["POST"])
+@login_required
+@roles_required("admin")
+def admin_verify_doctor(_user, user_id):
+    if mongo_users is None:
+        return jsonify({"error": mongo_status_message}), 503
+
+    payload = request.get_json(silent=True) or {}
+    verified = payload.get("verified", True)
+    if not isinstance(verified, bool):
+        return jsonify({"error": "verified must be true or false."}), 400
+
+    try:
+        doctor_oid = ObjectId(user_id)
+    except Exception:
+        return jsonify({"error": "Invalid doctor user id."}), 400
+
+    doctor = mongo_users.find_one({"_id": doctor_oid})
+    if not doctor:
+        return jsonify({"error": "User not found."}), 404
+    if doctor.get("role") != "doctor":
+        return jsonify({"error": "Selected user is not a doctor."}), 400
+
+    update = {
+        "$set": {
+            "is_verified": verified,
+            "verified_at": now_iso() if verified else None,
+        }
+    }
+    mongo_users.update_one({"_id": doctor_oid}, update)
+    status = "verified" if verified else "unverified"
+    return jsonify({"message": f"Doctor {doctor.get('name', '')} marked as {status}."})
+
+
+@app.route("/api/admin/remove-user/<user_id>", methods=["POST"])
+@login_required
+@roles_required("admin")
+def admin_remove_user(current_admin, user_id):
+    if mongo_users is None:
+        return jsonify({"error": mongo_status_message}), 503
+
+    try:
+        target_oid = ObjectId(user_id)
+    except Exception:
+        return jsonify({"error": "Invalid user id."}), 400
+
+    target_user = mongo_users.find_one({"_id": target_oid})
+    if not target_user:
+        return jsonify({"error": "User not found."}), 404
+
+    if str(target_user["_id"]) == str(current_admin["_id"]):
+        return jsonify({"error": "You cannot remove your own admin account."}), 400
+
+    if target_user.get("role") == "admin":
+        admin_count = mongo_users.count_documents({"role": "admin"})
+        if admin_count <= 1:
+            return jsonify({"error": "Cannot remove the last admin account."}), 400
+
+    removed_user = mongo_users.delete_one({"_id": target_oid})
+    if removed_user.deleted_count == 0:
+        return jsonify({"error": "User removal failed."}), 500
+
+    deleted_predictions = 0
+    deleted_consultations = 0
+    updated_consultations = 0
+    target_id = str(target_user["_id"])
+
+    if mongo_predictions is not None:
+        deleted_predictions = mongo_predictions.delete_many({"user_id": target_id}).deleted_count
+
+    if mongo_consultations is not None:
+        deleted_consultations = mongo_consultations.delete_many(
+            {"patient_user_id": target_id}
+        ).deleted_count
+        updated_consultations = mongo_consultations.update_many(
+            {"doctor_id": target_id},
+            {"$set": {"doctor_id": None, "doctor_name": "Removed User"}},
+        ).modified_count
+
+    return jsonify(
+        {
+            "message": f"User {target_user.get('name', '')} removed successfully.",
+            "deleted_predictions": deleted_predictions,
+            "deleted_consultations": deleted_consultations,
+            "updated_consultations": updated_consultations,
+        }
+    )
+
+
+@app.route("/api/admin/system-stats", methods=["GET"])
+@login_required
+@roles_required("admin")
+def admin_system_stats(_user):
+    if mongo_db is None:
+        return jsonify({"error": mongo_status_message}), 503
+
+    users_total = mongo_users.count_documents({}) if mongo_users is not None else 0
+    patients_total = mongo_users.count_documents({"role": "patient"}) if mongo_users is not None else 0
+    doctors_total = mongo_users.count_documents({"role": "doctor"}) if mongo_users is not None else 0
+    verified_doctors_total = (
+        mongo_users.count_documents({"role": "doctor", "is_verified": True})
+        if mongo_users is not None
+        else 0
+    )
+    admins_total = mongo_users.count_documents({"role": "admin"}) if mongo_users is not None else 0
+
+    predictions_total = (
+        mongo_predictions.count_documents({}) if mongo_predictions is not None else 0
+    )
+    consultations_total = (
+        mongo_consultations.count_documents({}) if mongo_consultations is not None else 0
+    )
+    consultations_pending = (
+        mongo_consultations.count_documents({"status": "pending"})
+        if mongo_consultations is not None
+        else 0
+    )
+    consultations_responded = (
+        mongo_consultations.count_documents({"status": "responded"})
+        if mongo_consultations is not None
+        else 0
+    )
+
+    recent_predictions = []
+    if mongo_predictions is not None:
+        rows = (
+            mongo_predictions.find(
+                {},
+                {
+                    "_id": 0,
+                    "user_name": 1,
+                    "disease": 1,
+                    "confidence": 1,
+                    "timestamp": 1,
+                },
+            )
+            .sort("timestamp", -1)
+            .limit(5)
+        )
+        recent_predictions = list(rows)
+
+    recent_consultations = []
+    if mongo_consultations is not None:
+        rows = (
+            mongo_consultations.find(
+                {},
+                {
+                    "_id": 0,
+                    "patient_name": 1,
+                    "status": 1,
+                    "doctor_name": 1,
+                    "timestamp": 1,
+                    "responded_at": 1,
+                },
+            )
+            .sort("timestamp", -1)
+            .limit(5)
+        )
+        recent_consultations = list(rows)
+
+    return jsonify(
+        {
+            "users": {
+                "total": users_total,
+                "patients": patients_total,
+                "doctors": doctors_total,
+                "verified_doctors": verified_doctors_total,
+                "admins": admins_total,
+            },
+            "activity": {
+                "predictions_total": predictions_total,
+                "consultations_total": consultations_total,
+                "consultations_pending": consultations_pending,
+                "consultations_responded": consultations_responded,
+            },
+            "recent_predictions": recent_predictions,
+            "recent_consultations": recent_consultations,
+        }
+    )
 
 
 if __name__ == "__main__":

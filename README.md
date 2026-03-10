@@ -133,9 +133,17 @@ For MongoDB Atlas:
 
 ```text
 MONGO_URI=mongodb+srv://<username>:<url-encoded-password>@<cluster-url>/?retryWrites=true&w=majority
+MONGO_TLS=true
+# Optional explicit CA bundle path (recommended on some Windows setups):
+# MONGO_TLS_CA_FILE=C:\path\to\cacert.pem
 ```
 
 After updating `.env`, restart Flask.
+
+If Atlas connection shows TLS handshake errors, check:
+- Atlas Network Access allow list includes your current IP.
+- Password in `MONGO_URI` is URL-encoded.
+- `certifi` is installed and `MONGO_TLS_CA_FILE` is configured if needed.
 
 ## Role Workflow
 - Patient:
