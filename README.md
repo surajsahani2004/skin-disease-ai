@@ -177,6 +177,7 @@ If Atlas connection shows TLS handshake errors, check:
   - Displays disease analysis, confidence, root causes, treatment suggestions, and history.
 - `app/static/style.css`
   - Responsive styling for multi-panel role-based UI.
+<img width="1600" height="765" alt="image" src="https://github.com/user-attachments/assets/07b5644d-f0d6-42fa-8775-2d7c4850dc97" />
 
 ## Important Note
 This tool is for educational support only, not a medical diagnosis system. Always consult a licensed dermatologist for medical decisions.
